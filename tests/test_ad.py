@@ -194,6 +194,7 @@ class ADTests(unittest.TestCase):
         self.assertEqual(self.query()["time_limit"], 3)
         self.assertEqual(self.query()["size_limit"], 2)
         self.assertEqual(self.query()["dereference_aliases"], ldap3.DEREF_NEVER)
+        self.assertEqual(self.query()["controls"], [("1.2.840.113556.1.4.1339", True, None)])
 
     def test_refuses_library_transport_downgrade_before_connection(self):
         unsafe = SimpleNamespace(host=self.config.host, port=389, ssl=False, allowed_referral_hosts=[])
@@ -277,7 +278,7 @@ class ADTests(unittest.TestCase):
 
     def test_denial_missing_ambiguous_and_referral_responses_fail_closed(self):
         normal = self.response[0]
-        for responses, result, found in (([], {"result": 0}, False), ([normal, normal], {"result": 0}, True), ([normal], {"result": 50}, False), ([normal, {"type": "searchResRef", "uri": ["ldap://unapproved.example.test"]}], {"result": 0}, True), ([normal], {"result": 10}, False)):
+        for responses, result, found in (([], {"result": 0}, False), ([normal, normal], {"result": 0}, True), ([normal], {"result": 50}, False), ([normal], {"result": 12}, False), ([normal, {"type": "searchResRef", "uri": ["ldap://unapproved.example.test"]}], {"result": 0}, True), ([normal], {"result": 10}, False)):
             with self.subTest(result=result, count=len(responses), found=found):
                 self.response, self.result, self.search_ok = responses, result, found
                 with self.assertRaises(ADLoginError):

@@ -206,6 +206,9 @@ def _query(identity_filter: str, bind_username: str, password: str, config: ADCo
             search_base=config.base_dn, search_filter=query,
             search_scope=ldap3.SUBTREE, dereference_aliases=ldap3.DEREF_NEVER,
             attributes=["objectGUID"], size_limit=2, time_limit=3,
+            # Keep domain-root searches in this naming context; AD otherwise
+            # may return subordinate referrals alongside the matching user.
+            controls=[("1.2.840.113556.1.4.1339", True, None)],
         )
         if not found or not isinstance(connection.result, dict) or connection.result.get("result") != 0:
             raise ADLoginError(_FAILURE)
