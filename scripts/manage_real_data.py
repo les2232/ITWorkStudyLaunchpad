@@ -58,6 +58,9 @@ def parser() -> argparse.ArgumentParser:
         item.add_argument("--db", required=True, type=Path)
         item.add_argument("--account-id", type=int, required=True)
         item.add_argument("--learner-id", type=int, required=True)
+        if name == "grant-mentor":
+            item.add_argument("--learner-reviewer", action="store_true",
+                              help="explicitly allow an existing LEARNER account to review this other learner; its own role, binding and records are unchanged")
     disable = commands.add_parser("disable-account", help="revoke account access and its sessions")
     disable.add_argument("--db", required=True, type=Path)
     disable.add_argument("--account-id", type=int, required=True)
@@ -95,7 +98,7 @@ def main(argv: list[str] | None = None) -> int:
                                                     db_path=args.db, migration_reviewed=True)
                 print(f"Account provisioned. Internal account ID: {account['id']}")
             elif args.command == "grant-mentor":
-                assign_mentor(args.account_id, args.learner_id, args.db)
+                assign_mentor(args.account_id, args.learner_id, args.db, learner_reviewer=args.learner_reviewer)
             elif args.command == "revoke-mentor":
                 unassign_mentor(args.account_id, args.learner_id, args.db)
             elif args.command == "disable-account":

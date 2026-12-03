@@ -31,6 +31,10 @@
           <a class="nav__link" href="{{ url_for('scenario_index') }}"{% if request.endpoint in ["scenario_index", "scenario_detail"] %} aria-current="page"{% endif %}>Practice</a>
           <a class="nav__link" href="{{ url_for('student_identity') }}"{% if request.endpoint in ["student_identity", "post_assessment"] %} aria-current="page"{% endif %}>Progress</a>
           <a class="nav__link" href="{{ url_for('help') }}"{% if request.endpoint in ["help", "ask", "stuck", "mentor_summary", "help_requests"] %} aria-current="page"{% endif %}>Help</a>
+          {# Learner accounts holding explicit review grants keep learner navigation. #}
+          {% if can_review_learners %}
+          <a class="nav__link" href="{{ url_for('supervisor') }}"{% if request.endpoint in ['supervisor', 'supervisor_learner'] %} aria-current="page"{% endif %}>Mentor View</a>
+          {% endif %}
           {% else %}
           <a class="nav__link" href="{{ url_for('auth_login') }}" aria-current="page">Sign in</a>
           {% endif %}
@@ -50,7 +54,7 @@
       </aside>
     {% endif %}
 
-    {% if real_mode and current_account and current_account.role in ['mentor', 'admin'] %}
+    {% if real_mode and current_account and (current_account.role in ['mentor', 'admin'] or (can_review_learners and request.endpoint in ['supervisor', 'supervisor_learner'])) %}
       <aside class="demo-banner" aria-label="Review access">
         <div class="demo-banner__inner"><p>Read-only mentor access. You can review assigned learners and training content. Learners record their own progress.</p></div>
       </aside>

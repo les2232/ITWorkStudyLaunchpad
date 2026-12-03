@@ -138,7 +138,11 @@
           {% endif %}
           <span>Modules complete: {{ item.module_completed_count }}</span>
           <span>Module quizzes complete: {{ item.module_quiz_completed_count }}</span>
+          {% if item.checklist_review %}
+            {% for checklist in item.checklist_review %}<span>{{ checklist.title }}: {{ checklist.done }} of {{ checklist.total }} items complete</span>{% endfor %}
+          {% else %}
           <span>Checklist items complete: {{ item.checklist_completed_count }}</span>
+          {% endif %}
           <span>Help requests: {{ item.stuck_report_count }} ({{ item.open_stuck_report_count }} open)</span>
         </div>
       {% endfor %}
@@ -147,6 +151,24 @@
     {% if real_mode %}<p>No learners are assigned to you. Contact the service owner if an assignment is missing.</p>{% else %}<p>No saved demo progress yet. Choose one of the fixed synthetic learners from Progress before completing activities.</p>{% endif %}
   {% endif %}
 </section>
+
+{% if review_checklists %}
+<section class="result-panel" aria-labelledby="checklist-review-heading">
+  <p class="eyebrow">Read-only</p>
+  <h2 id="checklist-review-heading">Onboarding Checklists</h2>
+  <p>Items the learner has checked off on each checklist. Learners update their own checklists; this view cannot change them.</p>
+  {% for checklist in review_checklists %}
+    <details class="disclosure"{% if loop.first %} open{% endif %}>
+      <summary><strong>{{ checklist.title }}</strong>: {{ checklist.done }} of {{ checklist.total }} items complete</summary>
+      <ul class="checklist-review">
+        {% for row in checklist["items"] %}
+          <li>{% if row.done %}<strong>Complete</strong>{% else %}<span class="meta">Not yet</span>{% endif %} · {{ row.text }}</li>
+        {% endfor %}
+      </ul>
+    </details>
+  {% endfor %}
+</section>
+{% endif %}
 
 <section class="result-panel">
   <p class="eyebrow">Mentor review</p>

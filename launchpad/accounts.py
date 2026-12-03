@@ -141,8 +141,11 @@ def validate_accounts_database(db_path: str | Path) -> None:
             OR (role = 'learner' AND learner_id IS NULL)
             OR (role != 'learner' AND learner_id IS NOT NULL) LIMIT 1""").fetchone():
             raise AccountError("Account database contains an invalid account binding.")
+        # A learner account may hold explicit review grants (a learner who also
+        # mentors), but never for its own learner record.
         if db.execute("""SELECT 1 FROM mentor_assignments m JOIN accounts a ON a.id=m.account_id
-            WHERE a.role NOT IN ('mentor', 'admin') OR NOT EXISTS (
+            WHERE a.role NOT IN ('mentor', 'admin', 'learner')
+            OR a.learner_id IS m.learner_id OR NOT EXISTS (
                 SELECT 1 FROM accounts learner WHERE learner.learner_id=m.learner_id
                 AND learner.role='learner') LIMIT 1""").fetchone():
             raise AccountError("Account database contains an invalid mentor assignment.")
@@ -265,12 +268,20 @@ def set_account_active(account_id: int, active: bool, db_path: str | Path) -> No
         _audit(db, "account_enabled" if active else "account_disabled", account_id, account["learner_id"])
 
 
-def assign_mentor(mentor_account_id: int, learner_id: int, db_path: str | Path) -> None:
+def assign_mentor(mentor_account_id: int, learner_id: int, db_path: str | Path, *, learner_reviewer: bool = False) -> None:
+    """Grant read-only review of one learner.
+
+    A learner account is accepted only with explicit ``learner_reviewer=True``;
+    its role, learner binding and own records are left unchanged.
+    """
     _positive_id(learner_id)
+    allowed = {"mentor", "admin", "learner"} if learner_reviewer is True else {"mentor", "admin"}
     with closing(_connect(db_path)) as db, db:
         account = _account(db, mentor_account_id)
-        if not account or not account["active"] or account["role"] not in {"mentor", "admin"}:
+        if not account or not account["active"] or account["role"] not in allowed:
             raise AccountError("An active, explicitly authorized mentor/admin account is required.")
+        if account["learner_id"] == learner_id:
+            raise AccountError("An account cannot be assigned to review its own learner record.")
         if not db.execute("SELECT 1 FROM accounts WHERE learner_id=? AND role='learner'", (learner_id,)).fetchone():
             raise AccountError("Only an explicitly bound learner can be assigned.")
         cursor = db.execute("INSERT OR IGNORE INTO mentor_assignments (account_id, learner_id, created_at) VALUES (?, ?, ?)",
@@ -292,10 +303,11 @@ def unassign_mentor(mentor_account_id: int, learner_id: int, db_path: str | Path
 def assigned_learner_ids(account_id: int, db_path: str | Path) -> list[int]:
     with closing(_connect(db_path, readonly=True)) as db:
         account = _account(db, account_id)
-        if not account or not account["active"] or account["role"] not in {"mentor", "admin"}:
+        if not account or not account["active"] or account["role"] not in {"mentor", "admin", "learner"}:
             return []
         return [row[0] for row in db.execute(
-            "SELECT learner_id FROM mentor_assignments WHERE account_id=? ORDER BY learner_id", (account_id,)
+            "SELECT learner_id FROM mentor_assignments WHERE account_id=? AND learner_id IS NOT ? ORDER BY learner_id",
+            (account_id, account["learner_id"]),
         )]
 
 

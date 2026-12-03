@@ -310,5 +310,40 @@ class NewLearnerJourneyTests(SignInPolicyBase):
         self.revalidate.assert_not_called()
 
 
+class SignInPolicyLearnerReviewerTests(SignInPolicyBase):
+    """Production's sign-in-only policy: the directory is consulted only at sign-in."""
+    copied_cookie_client = fixture.ADLoginTests.copied_cookie_client
+
+    def test_review_grant_applies_without_directory_lookups_and_ends_with_the_session(self):
+        from launchpad.accounts import unassign_mentor
+        assign_mentor(self.mentor["id"], self.second["learner_id"], self.database)  # unrelated existing mentor
+        self.login()
+        self.assertNotIn("Mentor View", self.get("/").text)
+        assign_mentor(self.first["id"], self.second["learner_id"], self.database, learner_reviewer=True)
+        self.assertIn("Mentor View", self.get("/").text)  # next page load, no re-sign-in
+        self.assertEqual(self.get(f"/supervisor/learners/{self.second['learner_id']}").status_code, 200)
+        # A process restart keeps the session (same key, DB-backed) and still makes no directory call.
+        restarted = self.copied_cookie_client(create_app(self.config))
+        self.assertEqual(self.get("/supervisor", restarted).status_code, 200)
+        self.authenticate.assert_called_once()
+        self.revalidate.assert_not_called()
+        # Idle expiry ends Mentor View with the session; the directory is asked again only at sign-in.
+        self.wall_clock.return_value = self.start + 1801
+        self.assertEqual(self.get("/supervisor").status_code, 401)
+        self.authenticate.side_effect = fixture.ADLoginError()  # e.g. removed from the group
+        self.assertEqual(self.submit("/auth/login", {"username": "invented.user", "password": "x"}).status_code, 401)
+        self.assertEqual(self.get("/supervisor").status_code, 401)
+        self.authenticate.side_effect = None
+        self.login()
+        self.assertEqual(self.get("/supervisor").status_code, 200)
+        # Removing the grant revokes the account's sessions immediately.
+        unassign_mentor(self.first["id"], self.second["learner_id"], self.database)
+        self.assertEqual(self.get("/supervisor").status_code, 401)
+        self.login()
+        self.assertNotIn("Mentor View", self.get("/").text)
+        self.assertEqual(self.get("/supervisor").status_code, 403)
+        self.revalidate.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

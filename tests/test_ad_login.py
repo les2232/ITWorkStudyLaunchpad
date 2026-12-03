@@ -470,6 +470,53 @@ class ADLoginTests(unittest.TestCase):
         self.assertEqual(self.snapshot(self.first["learner_id"]), saved)
         self.assertEqual(self.snapshot(self.second["learner_id"]), untouched)
 
+    # ---- an AD learner account that also reviews an explicitly assigned learner ----
+
+    def grant_cli(self, *extra):
+        # The CLI tightens the process umask; restore it so later tests are unaffected.
+        self.addCleanup(os.umask, os.umask(0o077))
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+            return manage_data(["grant-mentor", "--db", str(self.database), "--account-id", str(self.first["id"]),
+                                "--learner-id", str(self.second["learner_id"]), *extra])
+
+    def test_learner_reviewer_grant_via_cli_keeps_ad_learner_access_and_adds_mentor_view(self):
+        with closing(connect(self.database)) as db:
+            account_before = tuple(db.execute("SELECT * FROM accounts WHERE id=?", (self.first["id"],)).fetchone())
+        self.assertEqual(self.grant_cli(), 2)  # a learner account needs the explicit flag
+        self.login()
+        self.assertNotIn(b"Mentor View", self.get("/").data)
+        self.assertEqual(self.get("/supervisor").status_code, 403)
+        self.assertEqual(self.grant_cli("--learner-reviewer"), 0)
+        with closing(connect(self.database)) as db:
+            self.assertEqual(tuple(db.execute("SELECT * FROM accounts WHERE id=?", (self.first["id"],)).fetchone()), account_before)
+        home = self.get("/").data.decode()  # existing session, no re-sign-in needed
+        nav = home[home.index('aria-label="Primary navigation"'):home.index("</nav>")]
+        labels = re.findall(r'class="nav__link"[^>]*>([^<]+)</a>', nav)
+        self.assertEqual(labels, ["Learn", "Practice", "Progress", "Help", "Mentor View"])
+        self.assertEqual(self.get("/supervisor").status_code, 200)
+        self.assertEqual(self.get(f"/supervisor/learners/{self.second['learner_id']}").status_code, 200)
+        self.assertEqual(self.get(f"/supervisor/learners/{self.first['learner_id']}").status_code, 404)
+        for path in ("/learn", "/scenarios", "/student", "/help", "/pre-assessment", "/checklists/day_1"):
+            self.assertEqual(self.get(path).status_code, 200, path)
+        other = self.snapshot(self.second["learner_id"])
+        self.assertEqual(self.submit("/checklists/day_1", {"completed_items": ["4"]}).status_code, 302)
+        self.assertEqual(self.snapshot(self.second["learner_id"]), other)
+        # The assigned learner gains nothing from being reviewed.
+        reviewed = self.login(self.second, self.app.test_client(), username="another.synthetic.login")
+        self.assertNotIn(b"Mentor View", self.get("/", reviewed).data)
+        self.assertEqual(self.get("/supervisor", reviewed).status_code, 403)
+
+    def test_directory_denial_also_ends_learner_reviewer_mentor_view(self):
+        self.assertEqual(self.grant_cli("--learner-reviewer"), 0)
+        self.login()
+        token = self.handle()
+        self.assertEqual(self.get("/supervisor").status_code, 200)
+        self.revalidate.side_effect = ADLoginError("removed from the training group")
+        self.clock.return_value = 1060
+        self.assertEqual(self.get(f"/supervisor/learners/{self.second['learner_id']}").status_code, 503)
+        self.assertIsNone(get_session_account(token, self.database))
+        self.assertEqual(self.get("/supervisor").status_code, 401)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -19,6 +19,7 @@ from flask import Flask, abort, current_app, g, redirect, render_template, reque
 from werkzeug.exceptions import BadRequest, HTTPException, RequestEntityTooLarge, SecurityError
 
 from .accounts import (
+    assigned_learner_ids,
     create_auth_session,
     get_account_for_identity,
     get_session_account,
@@ -272,9 +273,20 @@ def current_account():
     return getattr(g, "account", None)
 
 
-def require_staff_account():
+def can_review_learners(account=None) -> bool:
+    """Mentor/admin accounts, or a learner account holding explicit review grants."""
+    account = current_account() if account is None else account
+    if not account or not account["active"]:
+        return False
+    if account["role"] in {"mentor", "admin"}:
+        return True
+    return account["role"] == "learner" and bool(
+        assigned_learner_ids(account["id"], current_app.config["LAUNCHPAD_DB_PATH"]))
+
+
+def require_reviewer_account():
     account = current_account()
-    if not account or account["role"] not in {"mentor", "admin"}:
+    if not can_review_learners(account):
         abort(403)
     return account
 
@@ -360,7 +372,7 @@ def install_real_auth(app: Flask) -> None:
         ):
             abort(403, "Learner identity and permissions cannot be selected in a request.")
         if request.endpoint in {"supervisor", "supervisor_learner"}:
-            require_staff_account()
+            require_reviewer_account()
         elif request.endpoint in _PERSONAL_ENDPOINTS:
             require_learner_account()
         if request.method not in {"GET", "HEAD", "OPTIONS"}:

@@ -12,13 +12,14 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from markupsafe import escape
 from werkzeug.datastructures import MultiDict
 from werkzeug.security import generate_password_hash
 
 from launchpad import create_app
 from launchpad.accounts import (
-    assign_mentor, create_auth_session, enroll_account, get_session_account,
-    set_account_active, unassign_mentor,
+    AccountError, assign_mentor, assigned_learner_ids, create_auth_session, enroll_account,
+    get_account, get_session_account, set_account_active, unassign_mentor, validate_accounts_database,
 )
 from launchpad.assessment import all_questions, load_assessment
 from launchpad.demo import synthetic_beginner_responses
@@ -26,8 +27,9 @@ from launchpad.oidc import OIDCLoginError
 from launchpad.quizzes import get_module_quiz
 from launchpad.real_data import RealDataError, assert_non_real_database, initialize_real_database
 from launchpad.scenarios import get_scenario
+from launchpad.content import extract_checklist_items, read_checklist_markdown
 from launchpad.storage import (
-    activity_progress, checklist_progress, connect, latest_assessment_result,
+    activity_progress, checklist_progress, connect, latest_assessment_result, save_checklist_progress,
     init_db, latest_module_quiz_result, module_is_complete,
 )
 
@@ -501,6 +503,147 @@ class RealAuthorizationTests(unittest.TestCase):
         self.assertNotIn("private-record-diagnostic", " ".join(observed.output))
         self.assertEqual(self.snapshot(), before)
 
+
+    # ---- learner accounts that also review explicitly assigned learners ----
+
+    def test_learner_review_grant_requires_explicit_flag_and_never_covers_own_record(self):
+        before = get_account(self.first["id"], self.database)
+        with self.assertRaises(AccountError):
+            assign_mentor(self.first["id"], self.second["learner_id"], self.database)
+        with self.assertRaises(AccountError):
+            assign_mentor(self.first["id"], self.first["learner_id"], self.database, learner_reviewer=True)
+        with self.assertRaises(AccountError):
+            assign_mentor(self.mentor["id"], 999999, self.database)  # unbound learner
+        assign_mentor(self.first["id"], self.second["learner_id"], self.database, learner_reviewer=True)
+        after = get_account(self.first["id"], self.database)
+        self.assertEqual(after, before)  # role, learner binding, identity and status unchanged
+        self.assertEqual(assigned_learner_ids(self.first["id"], self.database), [self.second["learner_id"]])
+        validate_accounts_database(self.database)
+        with closing(sqlite3.connect(self.database)) as db, db:
+            db.execute("INSERT INTO mentor_assignments VALUES (?, ?, 'x')", (self.first["id"], self.first["learner_id"]))
+        with self.assertRaises(AccountError):
+            validate_accounts_database(self.database)
+
+    def test_learner_reviewer_reads_only_assigned_learners_and_keeps_own_learner_access(self):
+        third = enroll_account(self.issuer, "learner-c", "Casey Example", db_path=self.database)
+        self.seed_private_records(self.first, "own-reviewer-record")
+        self.seed_private_records(self.second, "assigned-b-record")
+        self.seed_private_records(third, "unassigned-c-record")
+        self.assertEqual(self.submit("/checklists/day_1", {"completed_items": ["0", "2"]},
+                                     self.login(self.second, self.app.test_client())).status_code, 302)
+        self.login(self.first)
+        self.assertEqual(self.get("/supervisor").status_code, 403)  # no grant yet: plain learner
+        assign_mentor(self.first["id"], self.second["learner_id"], self.database, learner_reviewer=True)
+
+        home = self.get("/")
+        self.assertEqual(home.status_code, 200)  # stays on the learner home, not redirected
+        self.assertIn(b"Mentor View", home.data)
+        overview = self.get("/supervisor")
+        self.assertEqual(overview.status_code, 200)
+        self.assertIn(b"Blair Example", overview.data)
+        self.assertIn(f"/supervisor/learners/{self.second['learner_id']}".encode(), overview.data)
+        for hidden in (b"Casey Example", b"unassigned-c-record", f"/supervisor/learners/{self.first['learner_id']}".encode()):
+            self.assertNotIn(hidden, overview.data)
+        detail = self.get(f"/supervisor/learners/{self.second['learner_id']}")
+        self.assertEqual(detail.status_code, 200)
+        self.assertIn(b"assigned-b-record assessment answer", detail.data)
+        self.assertIn(b"Day 1 Checklist</strong>: 2 of 16 items complete", detail.data)
+        self.assertNotIn(b"unassigned-c-record", detail.data)
+        missing = self.get("/supervisor/learners/999999")
+        for denied in (third["learner_id"], self.first["learner_id"]):
+            response = self.get(f"/supervisor/learners/{denied}")
+            self.assertEqual(response.status_code, 404)
+            self.assertEqual(response.data, missing.data)
+
+        # Own learner capabilities are unchanged.
+        own = self.get("/assessment-results")
+        self.assertEqual(own.status_code, 200)
+        self.assertIn(b"own-reviewer-record", own.data)
+        self.assertNotIn(b"assigned-b-record", own.data)
+        for path in ("/student", "/pre-assessment", "/post-assessment", "/checklists/day_1", "/checklists/week_1"):
+            self.assertEqual(self.get(path).status_code, 200, path)
+        others = (self.snapshot(self.second["learner_id"]), self.snapshot(third["learner_id"]))
+        self.assertEqual(self.submit("/checklists/day_1", {"completed_items": ["1"]}).status_code, 302)
+        self.assertTrue(checklist_progress(self.first["learner_id"], "day_1", self.database)["1"])
+        self.assertEqual((self.snapshot(self.second["learner_id"]), self.snapshot(third["learner_id"])), others)
+
+    def test_learner_reviewer_cannot_write_to_or_select_an_assigned_learner(self):
+        self.seed_private_records(self.second, "assigned-b-record")
+        assign_mentor(self.first["id"], self.second["learner_id"], self.database, learner_reviewer=True)
+        self.login(self.first)
+        before = self.snapshot(self.second["learner_id"])
+        selectors = ("learner_id", "student_id", "student", "account_id", "role")
+        for path in self.writes:
+            for field in selectors:
+                with self.subTest(path=path, field=field):
+                    response = self.submit(path, {field: str(self.second["learner_id"]), "completed": "1"})
+                    self.assertEqual(response.status_code, 403)
+        for field in selectors:
+            self.assertEqual(self.get(f"/assessment-results?{field}={self.second['learner_id']}").status_code, 403)
+        self.assertEqual(self.post("/checklists/day_1", {"completed_items": ["3"]}).status_code, 400)  # no CSRF: rejected
+        # Ordinary writes still land only in the reviewer's own record.
+        for path in self.writes:
+            self.submit(path, {"completed": "1"})
+        self.assertEqual(self.snapshot(self.second["learner_id"]), before)
+
+    def test_removing_learner_review_grant_restores_plain_learner_access(self):
+        self.seed_private_records(self.first, "own-reviewer-record")
+        assign_mentor(self.first["id"], self.second["learner_id"], self.database, learner_reviewer=True)
+        self.login(self.first)
+        self.assertEqual(self.get("/supervisor").status_code, 200)
+        own_before = self.snapshot(self.first["learner_id"])
+        unassign_mentor(self.first["id"], self.second["learner_id"], self.database)
+        self.login(self.first)  # grant removal ends existing sessions
+        self.assertEqual(self.get("/supervisor").status_code, 403)
+        self.assertEqual(self.get(f"/supervisor/learners/{self.second['learner_id']}").status_code, 403)
+        self.assertNotIn(b"Mentor View", self.get("/").data)
+        self.assertEqual(self.get("/assessment-results").status_code, 200)
+        self.assertEqual(self.snapshot(self.first["learner_id"]), own_before)
+        self.assertEqual(get_account(self.first["id"], self.database)["role"], "learner")
+
+    def test_mentor_view_shows_day_1_and_week_1_progress_separately_from_stored_ids(self):
+        day_1 = extract_checklist_items(read_checklist_markdown("day_1"))
+        week_1 = extract_checklist_items(read_checklist_markdown("week_1"))
+        self.assertEqual((len(day_1), len(week_1)), (16, 58))
+        learner = self.login(self.second, self.app.test_client())
+        self.assertEqual(self.submit("/checklists/day_1", {"completed_items": ["0", "2", "15"]}, learner).status_code, 302)
+        self.assertEqual(self.submit("/checklists/week_1", {"completed_items": ["1"]}, learner).status_code, 302)
+        # A saved ID outside the current 16-item range (e.g. from an older layout) stays stored but is not counted.
+        save_checklist_progress(self.second["learner_id"], "day_1", "20", True, self.database)
+        stored = (checklist_progress(self.second["learner_id"], "day_1", self.database),
+                  checklist_progress(self.second["learner_id"], "week_1", self.database))
+        before = self.snapshot()
+        for reviewer, flag in ((self.first, True), (self.mentor, False)):
+            assign_mentor(reviewer["id"], self.second["learner_id"], self.database, learner_reviewer=flag)
+            self.login(reviewer)
+            with self.subTest(role=reviewer["role"]):
+                overview = self.get("/supervisor").data
+                self.assertIn(b"Day 1 Checklist: 3 of 16 items complete", overview)
+                self.assertIn(b"Week 1 Checklist: 1 of 58 items complete", overview)
+                detail = self.get(f"/supervisor/learners/{self.second['learner_id']}").data.decode()
+                self.assertIn("Day 1 Checklist</strong>: 3 of 16 items complete", detail)
+                self.assertIn("Week 1 Checklist</strong>: 1 of 58 items complete", detail)
+                for index in (0, 2, 15):
+                    self.assertIn("<strong>Complete</strong> · " + str(escape(day_1[index])), detail)
+                self.assertIn('<span class="meta">Not yet</span> · ' + str(escape(day_1[1])), detail)
+                self.assertIn("<strong>Complete</strong> · " + str(escape(week_1[1])), detail)
+                self.assertNotIn('type="checkbox"', detail)  # read-only review, no form controls
+        self.assertEqual(self.snapshot(), before)
+        self.assertEqual((checklist_progress(self.second["learner_id"], "day_1", self.database),
+                          checklist_progress(self.second["learner_id"], "week_1", self.database)), stored)
+
+    def test_ordinary_learners_get_no_mentor_view_or_review_access(self):
+        self.seed_private_records(self.second, "private-b-only")
+        assign_mentor(self.first["id"], self.second["learner_id"], self.database, learner_reviewer=True)
+        for account in (self.second, enroll_account(self.issuer, "learner-d", "Dana Example", db_path=self.database)):
+            self.login(account)
+            with self.subTest(learner=account["learner_id"]):
+                home = self.get("/")
+                self.assertEqual(home.status_code, 200)
+                self.assertNotIn(b"Mentor View", home.data)
+                self.assertEqual(self.get("/supervisor").status_code, 403)
+                for target in (self.first["learner_id"], self.second["learner_id"]):
+                    self.assertEqual(self.get(f"/supervisor/learners/{target}").status_code, 403)
 
 if __name__ == "__main__":
     unittest.main()

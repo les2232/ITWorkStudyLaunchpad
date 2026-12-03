@@ -38,7 +38,7 @@ from .demo import (
     validate_demo_database,
 )
 from .accounts import assigned_learner_ids
-from .real_auth import configure_real_security, install_real_auth, current_account, require_learner_account, require_staff_account
+from .real_auth import configure_real_security, install_real_auth, can_review_learners, current_account, require_learner_account, require_reviewer_account
 from .real_data import assert_non_real_database, validate_real_database
 from .guidance import answer_question
 from .pilot import configure_pilot, csrf_token
@@ -142,6 +142,7 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
             "pilot_mode": current_app.config["LAUNCHPAD_PILOT_MODE"],
             "real_mode": current_app.config["LAUNCHPAD_REAL_MODE"],
             "current_account": current_account(),
+            "can_review_learners": current_app.config["LAUNCHPAD_REAL_MODE"] and can_review_learners(),
             "csrf_required": current_app.config["LAUNCHPAD_PILOT_MODE"] or current_app.config["LAUNCHPAD_REAL_MODE"],
             "csrf_token": csrf_token,
             "demo_learner_names": DEMO_LEARNER_NAMES,
@@ -583,7 +584,7 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
     def render_supervisor(learner_id: int | None = None):
         paths = load_json("training_paths.json")["levels"]
         if current_app.config["LAUNCHPAD_REAL_MODE"]:
-            account = require_staff_account()
+            account = require_reviewer_account()
             assigned = assigned_learner_ids(account["id"], _db_path())
             if learner_id is not None and learner_id not in assigned:
                 abort(404)
@@ -591,6 +592,8 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
             if learner_id is not None and student is None:
                 abort(404)
             recent_progress = [item for item in (student_progress(value, _db_path()) for value in assigned) if item]
+            for item in recent_progress:
+                item["checklist_review"] = _checklist_review(item["student"]["id"])
         else:
             student = _current_student()
             recent_progress = student_progress_summary(_db_path())
@@ -616,6 +619,7 @@ def create_app(config: dict[str, Any] | None = None) -> Flask:
             scenario_count=len(list_scenarios()),
             paths=paths,
             review_student=student,
+            review_checklists=_checklist_review(student["id"]) if student and current_app.config["LAUNCHPAD_REAL_MODE"] else [],
             pre_result=pre_result,
             post_result=post_result,
             growth=growth,
@@ -834,6 +838,25 @@ def _modules_by_slug() -> dict[str, dict[str, Any]]:
 
 def _checklists_by_slug() -> dict[str, dict[str, Any]]:
     return {checklist["slug"]: checklist for checklist in list_checklists()}
+
+
+def _checklist_review(student_id: int) -> list[dict[str, Any]]:
+    """Read-only per-checklist progress using the stored positional item IDs.
+
+    Item ``i`` is the i-th checkbox of the current checklist file, exactly as the
+    learner's checklist page saves it. Saved IDs outside the current item range
+    are left in storage untouched and are not counted.
+    """
+    review = []
+    for checklist in list_checklists():
+        items = extract_checklist_items(read_checklist_markdown(checklist["slug"]))
+        saved = checklist_progress(student_id, checklist["slug"], _db_path())
+        rows = [{"text": text, "done": bool(saved.get(str(index)))} for index, text in enumerate(items)]
+        review.append({
+            "slug": checklist["slug"], "title": checklist["title"], "items": rows,
+            "done": sum(row["done"] for row in rows), "total": len(rows),
+        })
+    return review
 
 
 def _checklist_counts() -> dict[str, int]:
