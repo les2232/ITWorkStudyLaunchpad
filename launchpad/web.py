@@ -773,7 +773,13 @@ def _mentor_saved_assessment_result(assessment_type: str, student: dict[str, Any
     recorded_role_questions = {item["id"]: item for item in alignment.get("question_results", [])}
     answer_items = []
     review_items = []
-    for question_id, answer in (answers.items() if isinstance(answers, dict) else []):
+    # Saved answers are stored with sorted keys (q1, q10, q2...); show them in assessment order.
+    question_order = {question_id: index for index, question_id in enumerate(questions)}
+    answer_pairs = sorted(
+        answers.items() if isinstance(answers, dict) else [],
+        key=lambda pair: (pair[0] not in question_order, question_order.get(pair[0], 0), pair[0]),
+    )
+    for question_id, answer in answer_pairs:
         question = questions.get(question_id, {})
         recorded_question = recorded_role_questions.get(question_id, {})
         response = answer if isinstance(answer, str) else json.dumps(answer, ensure_ascii=False)

@@ -567,6 +567,21 @@ class RealAuthorizationTests(unittest.TestCase):
         self.assertTrue(checklist_progress(self.first["learner_id"], "day_1", self.database)["1"])
         self.assertEqual((self.snapshot(self.second["learner_id"]), self.snapshot(third["learner_id"])), others)
 
+    def test_mentor_view_lists_saved_answers_in_assessment_order(self):
+        self.seed_private_records(self.second, "ordered-b-record")
+        assign_mentor(self.first["id"], self.second["learner_id"], self.database, learner_reviewer=True)
+        self.login(self.first)
+        overview = self.get("/supervisor").data.decode()
+        self.assertIn("learners assigned to you still need help with", overview)
+        detail = self.get(f"/supervisor/learners/{self.second['learner_id']}").data.decode()
+        self.assertIn("selected learner still needs help with", detail)
+        shown = re.findall(r"<p><strong>([^<]+)</strong> · ", detail)
+        saved = latest_assessment_result(self.second["learner_id"], "pre", self.database)["answers"]
+        expected = [item["id"] for item in all_questions(load_assessment("pre_assessment_v1")) if item["id"] in saved]
+        self.assertEqual(sorted(shown), sorted(saved))  # every saved answer shown once
+        self.assertEqual(shown[:len(expected)], expected)  # assessment order, not q1, q10, q2...
+        self.assertLess(shown.index("q2"), shown.index("q10"))
+
     def test_learner_reviewer_cannot_write_to_or_select_an_assigned_learner(self):
         self.seed_private_records(self.second, "assigned-b-record")
         assign_mentor(self.first["id"], self.second["learner_id"], self.database, learner_reviewer=True)

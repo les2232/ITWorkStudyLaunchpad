@@ -17,7 +17,7 @@
 <section class="result-panel" aria-labelledby="open-help-heading">
   <p class="eyebrow">Learner help</p>
   <h2 id="open-help-heading">Open Help Requests ({{ open_help_requests|length }})</h2>
-  <p>Requests the {% if selected_learner %}selected learner{% elif real_mode %}learners assigned to you{% else %}listed synthetic learners{% endif %} still {% if open_help_requests|length == 1 %}needs{% else %}need{% endif %} help with, oldest first. This list is read-only. Learners mark their own requests resolved when they no longer need help; "Resolved" is not mentor approval or demonstrated skill. Saving a request does not notify you, so check here or ask the learner.</p>
+  <p>Requests the {% if selected_learner %}selected learner{% elif real_mode %}learners assigned to you{% else %}listed synthetic learners{% endif %} still {% if selected_learner %}needs{% else %}need{% endif %} help with, oldest first. This list is read-only. Learners mark their own requests resolved when they no longer need help; "Resolved" is not mentor approval or demonstrated skill. Saving a request does not notify you, so check here or ask the learner.</p>
   {% if open_help_requests %}
     <ul class="help-request-list">
       {% for report in open_help_requests %}
